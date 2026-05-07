@@ -3,13 +3,11 @@ const router = Router();
 const verificarToken = require("../middleware/verificarToken");
 const verificarRol = require("../middleware/verificarRol");
 const {
-  listarPeliculas,
+listarPeliculas,
   obtenerPelicula,
   crearPelicula,
   actualizarPelicula,
-  eliminarPelicula,
-  listarResenas,
-  crearResena,
+  eliminarPelicula
 } = require("../controllers/peliculasController");
 
 // Rutas públicas

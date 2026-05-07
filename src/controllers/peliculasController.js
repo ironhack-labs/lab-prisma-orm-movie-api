@@ -1,226 +1,169 @@
-//const db = require('../data/peliculas')
+const prisma = require('../config/prisma')
+const AppError = require('../utils/AppError')
 
-// Asumiendo que 'db' es tu pool de conexión a PostgreSQL
-const db = require("../config/db");
-
+// GET /api/peliculas
 const listarPeliculas = async (req, res, next) => {
   try {
-    const { genero, buscar } = req.query;
+    const { genero, director, anio, page = 1, limit = 10 } = req.query
+    const skip = (Number(page) - 1) * Number(limit)
 
-    // 1. Base de la consulta con JOINs para traer nombres
-    let query = `
-      SELECT p.*, d.nombre AS director, g.nombre AS genero
-      FROM peliculas p
-      LEFT JOIN directores d ON p.director_id = d.id
-      LEFT JOIN generos g ON p.genero_id = g.id
-      WHERE 1=1
-    `;
+    const where = {}
+    if (genero) where.genero = { slug: genero }
+    if (director) where.director = { nombre: { contains: director, mode: 'insensitive' } }
+    if (anio) where.anio = Number(anio)
 
-    const params = [];
+    const [peliculas, total] = await prisma.$transaction([
+      prisma.pelicula.findMany({
+        where,
+        include: {
+          director: { select: { nombre: true } },
+          genero: { select: { nombre: true, slug: true } },
+          _count: { select: { resenas: true } }
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: Number(limit)
+      }),
+      prisma.pelicula.count({ where })
+    ])
 
-    // 2. Filtro por slug de género
-    if (genero) {
-      params.push(genero);
-      query += ` AND g.slug = $${params.length}`;
-    }
-
-    // 3. Búsqueda por texto (título o nombre del director)
-    if (buscar) {
-      params.push(`%${buscar}%`);
-      query += ` AND (p.titulo ILIKE $${params.length} OR d.nombre ILIKE $${params.length})`;
-    }
-
-    query += " ORDER BY p.created_at DESC";
-
-    const result = await db.query(query, params);
-    res.json(result.rows);
+    res.json({
+      data: peliculas,
+      total,
+      pagina: Number(page),
+      totalPaginas: Math.ceil(total / Number(limit))
+    })
   } catch (err) {
-    next(err);
+    next(err)
   }
-};
+}
 
+// GET /api/peliculas/:id
 const obtenerPelicula = async (req, res, next) => {
   try {
-    const id = Number(req.params.id);
-    const result = await db.query("SELECT * FROM peliculas WHERE id = $1", [
-      id,
-    ]);
+    const pelicula = await prisma.pelicula.findUnique({
+      where: { id: Number(req.params.id) },
+      include: {
+        director: true,
+        genero: true,
+        resenas: {
+          orderBy: { createdAt: 'desc' },
+          take: 5
+        },
+        _count: { select: { resenas: true, favoritos: true } }
+      }
+    })
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ error: "Película no encontrada" });
+    if (!pelicula) {
+      throw new AppError('Película no encontrada', 404)
     }
-    res.json(result.rows[0]);
-  } catch (err) {
-    next(err);
-  }
-};
 
+    res.json(pelicula)
+  } catch (err) {
+    next(err)
+  }
+}
+
+// POST /api/peliculas
 const crearPelicula = async (req, res, next) => {
   try {
-    const { titulo, director_id, anio, genero_id, nota } = req.body;
+    const { titulo, anio, nota, director, genero } = req.body
 
-    if (!titulo || !director_id || !anio || !genero_id) {
-      return res.status(400).json({ error: "Campos obligatorios faltantes" });
+    if (!titulo || !anio) {
+      throw new AppError('titulo y anio son obligatorios', 400)
     }
 
-    const query = `
-      INSERT INTO peliculas (titulo, director_id, anio, genero_id, nota)
-      VALUES ($1, $2, $3, $4, $5) RETURNING *`;
+    // Buscar o crear director y género en una transacción
+    const pelicula = await prisma.$transaction(async (tx) => {
+      let directorId = null
+      if (director) {
+        const directorRecord = await tx.director.upsert({
+          where: { nombre: director },
+          update: {},
+          create: { nombre: director }
+        })
+        directorId = directorRecord.id
+      }
 
-    const nueva = await db.query(query, [
-      titulo,
-      director_id,
-      Number(anio),
-      genero_id,
-      nota,
-    ]);
-    res.status(201).json(nueva.rows[0]);
+      let generoId = null
+      if (genero) {
+        const generoRecord = await tx.genero.findFirst({
+          where: {
+            OR: [
+              { slug: genero.toLowerCase() },
+              { nombre: { equals: genero, mode: 'insensitive' } }
+            ]
+          }
+        })
+        generoId = generoRecord?.id || null
+      }
+
+      return tx.pelicula.create({
+        data: {
+          titulo,
+          anio: Number(anio),
+          nota: nota ? Number(nota) : null,
+          directorId,
+          generoId
+        },
+        include: {
+          director: true,
+          genero: true
+        }
+      })
+    })
+
+    res.status(201).json(pelicula)
   } catch (err) {
-    next(err);
+    next(err)
   }
-};
+}
 
+// PUT /api/peliculas/:id
 const actualizarPelicula = async (req, res, next) => {
   try {
-    const id = Number(req.params.id);
-    const { titulo, director_id, anio, genero_id, nota } = req.body;
+    const id = Number(req.params.id)
+    const { titulo, anio, nota, directorId, generoId } = req.body
 
-    const query = `
-      UPDATE peliculas 
-      SET titulo = $1, director_id = $2, anio = $3, genero_id = $4, nota = $5
-      WHERE id = $6 RETURNING *`;
-
-    const actualizada = await db.query(query, [
-      titulo,
-      director_id,
-      anio,
-      genero_id,
-      nota,
-      id,
-    ]);
-
-    if (actualizada.rows.length === 0) {
-      return res.status(404).json({ error: "Película no encontrada" });
+    const existe = await prisma.pelicula.findUnique({ where: { id } })
+    if (!existe) {
+      throw new AppError('Película no encontrada', 404)
     }
-    res.json(actualizada.rows[0]);
-  } catch (err) {
-    next(err);
-  }
-};
 
+    const pelicula = await prisma.pelicula.update({
+      where: { id },
+      data: {
+        titulo,
+        anio: anio ? Number(anio) : undefined,
+        nota: nota !== undefined ? (nota ? Number(nota) : null) : undefined,
+        directorId: directorId ? Number(directorId) : undefined,
+        generoId: generoId ? Number(generoId) : undefined
+      },
+      include: { director: true, genero: true }
+    })
+
+    res.json(pelicula)
+  } catch (err) {
+    next(err)
+  }
+}
+
+// DELETE /api/peliculas/:id
 const eliminarPelicula = async (req, res, next) => {
   try {
-    const id = Number(req.params.id);
-    const eliminada = await db.query(
-      "DELETE FROM peliculas WHERE id = $1 RETURNING *",
-      [id],
-    );
+    const id = Number(req.params.id)
 
-    if (eliminada.rows.length === 0) {
-      return res.status(404).json({ error: "Película no encontrada" });
+    const existe = await prisma.pelicula.findUnique({ where: { id } })
+    if (!existe) {
+      throw new AppError('Película no encontrada', 404)
     }
-    res.json({ mensaje: "Película eliminada", pelicula: eliminada.rows[0] });
-  } catch (err) {
-    next(err);
-  }
-};
 
-const obtenerEstadisticas = async (req, res, next) => {
-  try {
-    const stats = await db.query(
-      "SELECT COUNT(*) as total, AVG(nota) as media FROM peliculas",
-    );
-    res.json(stats.rows[0]);
-  } catch (err) {
-    next(err);
-  }
-};
+    await prisma.pelicula.delete({ where: { id } })
 
-const listarResenas = async (req, res, next) => {
-  try {
-    const peliculaId = Number(req.params.id);
-    const resenas = await db.query(
-      "SELECT * FROM resenas WHERE pelicula_id = $1",
-      [peliculaId],
-    );
-    res.json(resenas.rows);
-  } catch (err) {
-    next(err);
-  }
-};
-
-const crearResena = async (req, res, next) => {
-  try {
-    const peliculaId = Number(req.params.id);
-    const { autor, texto, puntuacion } = req.body;
-
-    const nueva = await db.query(
-      "INSERT INTO resenas (pelicula_id, autor, texto, puntuacion) VALUES ($1, $2, $3, $4) RETURNING *",
-      [peliculaId, autor, texto, puntuacion],
-    );
-    res.status(201).json(nueva.rows[0]);
-  } catch (err) {
-    next(err);
-  }
-};
-
-// GET /api/estadisticas/directores
-const estadisticasDirectores = async (req, res, next) => {
-  try {
-    const { rows } = await pool.query(`
-      SELECT
-        d.nombre AS director,
-        COUNT(p.id) AS num_peliculas,
-        ROUND(AVG(p.nota), 2) AS nota_media,
-        MAX(p.nota) AS nota_maxima,
-        MIN(p.nota) AS nota_minima
-      FROM directores d
-      JOIN peliculas p ON p.director_id = d.id
-      GROUP BY d.id, d.nombre
-      HAVING COUNT(p.id) >= 1
-      ORDER BY nota_media DESC
-    `)
-    res.json(rows)
+    res.json({ ok: true, mensaje: 'Película eliminada' })
   } catch (err) {
     next(err)
   }
 }
 
-// GET /api/estadisticas/generos
-const estadisticasGeneros = async (req, res, next) => {
-  try {
-    const { rows } = await pool.query(`
-      WITH stats AS (
-        SELECT
-          g.nombre AS genero,
-          COUNT(p.id) AS num_peliculas,
-          ROUND(AVG(p.nota), 2) AS nota_media,
-          COUNT(r.id) AS total_resenas
-        FROM generos g
-        LEFT JOIN peliculas p ON p.genero_id = g.id
-        LEFT JOIN resenas r ON r.pelicula_id = p.id
-        GROUP BY g.id, g.nombre
-      )
-      SELECT *, RANK() OVER (ORDER BY nota_media DESC NULLS LAST) AS ranking
-      FROM stats
-      ORDER BY ranking
-    `)
-    res.json(rows)
-  } catch (err) {
-    next(err)
-  }
-}
-
-
-module.exports = {
-  estadisticasDirectores,
-  estadisticasGeneros,
-  listarPeliculas,
-  obtenerPelicula,
-  crearPelicula,
-  actualizarPelicula,
-  eliminarPelicula,
-  obtenerEstadisticas,
-  listarResenas,
-  crearResena,
-};
+module.exports = { listarPeliculas, obtenerPelicula, crearPelicula, actualizarPelicula, eliminarPelicula }

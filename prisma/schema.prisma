@@ -46,6 +46,7 @@ model Pelicula {
   id         Int        @id @default(autoincrement())
   titulo     String     @db.VarChar(255)
   anio       Int?
+  destacada  Boolean    @default(false)
   nota       Decimal?   @db.Decimal(3, 1)
   directorId Int?       @map("director_id")
   generoId   Int?       @map("genero_id")
