@@ -7,6 +7,8 @@ listarPeliculas,
   obtenerPelicula,
   crearPelicula,
   actualizarPelicula,
+  listarResenas,
+  crearResena,
   eliminarPelicula
 } = require("../controllers/peliculasController");
 

@@ -72,4 +72,28 @@ const login = async (req, res, next) => {
   }
 }
 
-module.exports = { registro, login }
+// GET /api/auth/perfil
+const perfil = async (req, res, next) => {
+  try {
+    const usuario = await prisma.usuario.findUnique({
+      where: { id: req.usuario.id },
+      select: {
+        id: true,
+        nombre: true,
+        email: true,
+        rol: true,
+        createdAt: true
+      }
+    })
+
+    if (!usuario) {
+      throw new AppError('Usuario no encontrado', 404)
+    }
+
+    res.json(usuario)
+  } catch (err) {
+    next(err)
+  }
+}
+
+module.exports = { registro, login, perfil }

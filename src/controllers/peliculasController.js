@@ -147,6 +147,50 @@ const actualizarPelicula = async (req, res, next) => {
     next(err)
   }
 }
+// GET /api/peliculas/:id/resenas
+const listarResenas = async (req, res, next) => {
+  try {
+    const peliculaId = Number(req.params.id)
+
+    const resenas = await prisma.resena.findMany({
+      where: { peliculaId },
+      orderBy: { createdAt: 'desc' }
+    })
+
+    res.json(resenas)
+  } catch (err) {
+    next(err)
+  }
+}
+
+// POST /api/peliculas/:id/resenas
+const crearResena = async (req, res, next) => {
+  try {
+    const peliculaId = Number(req.params.id)
+    const { autor, texto, puntuacion } = req.body
+
+    // Verificar que la película existe
+    const pelicula = await prisma.pelicula.findUnique({
+      where: { id: peliculaId }
+    })
+    if (!pelicula) {
+      throw new AppError('Película no encontrada', 404)
+    }
+
+    const resena = await prisma.resena.create({
+      data: {
+        peliculaId,
+        autor,
+        texto,
+        puntuacion: Number(puntuacion)
+      }
+    })
+
+    res.status(201).json(resena)
+  } catch (err) {
+    next(err)
+  }
+}
 
 // DELETE /api/peliculas/:id
 const eliminarPelicula = async (req, res, next) => {
@@ -166,4 +210,4 @@ const eliminarPelicula = async (req, res, next) => {
   }
 }
 
-module.exports = { listarPeliculas, obtenerPelicula, crearPelicula, actualizarPelicula, eliminarPelicula }
+module.exports = { listarPeliculas, obtenerPelicula, crearPelicula, actualizarPelicula, eliminarPelicula, crearResena, listarResenas }
