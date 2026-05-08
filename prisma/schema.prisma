@@ -44,13 +44,14 @@ model Genero {
 
 model Pelicula {
   id         Int        @id @default(autoincrement())
-  titulo     String     @db.VarChar(255)
+  titulo     String     @unique @db.VarChar(255)
   anio       Int?
   nota       Decimal?   @db.Decimal(3, 1)
   directorId Int?       @map("director_id")
   generoId   Int?       @map("genero_id")
   destacada  Boolean    @default(false)
   createdAt  DateTime   @default(now()) @map("created_at")
+  deletedAt  DateTime?  
 
   director   Director?  @relation(fields: [directorId], references: [id])
   genero     Genero?    @relation(fields: [generoId], references: [id])

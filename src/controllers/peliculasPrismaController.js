@@ -1,41 +1,42 @@
 const prisma = require('../config/prisma')
 const AppError = require('../utils/AppError')
 
-// GET /api/peliculas
-const listarPeliculas = async (req, res, next) => {
-  try {
-    const { genero, director, anio, page = 1, limit = 10 } = req.query
-    const skip = (Number(page) - 1) * Number(limit)
+// GET /api/peliculas CAMBIADA POR FORMATO PRISMA
+ const obtenerTodas = async (filtros = {}) => {
+  const { genero, buscar } = filtros;
 
-    const where = {}
-    if (genero) where.genero = { slug: genero }
-    if (director) where.director = { nombre: { contains: director, mode: 'insensitive' } }
-    if (anio) where.anio = Number(anio)
+  const peliculas = await prisma.pelicula.findMany({
+    where: {
+      // 1. Condición obligatoria: Soft Delete
+      deletedAt: null,
 
-    const [peliculas, total] = await prisma.$transaction([
-      prisma.pelicula.findMany({
-        where,
-        include: {
-          director: { select: { nombre: true } },
-          genero: { select: { nombre: true, slug: true } },
-          _count: { select: { resenas: true } }
+      // 2. Filtro por Género (Relacional)
+      ...(genero && {
+        genero: {
+          slug: genero,
         },
-        orderBy: { createdAt: 'desc' },
-        skip,
-        take: Number(limit)
       }),
-      prisma.pelicula.count({ where })
-    ])
 
-    res.json({
-      data: peliculas,
-      total,
-      pagina: Number(page),
-      totalPaginas: Math.ceil(total / Number(limit))
-    })
-  } catch (err) {
-    next(err)
-  }
+      // 3. Filtro de búsqueda (Título o Nombre del Director)
+      ...(buscar && {
+        OR: [
+          { titulo: { contains: buscar, mode: 'insensitive' } },
+          { director: { nombre: { contains: buscar, mode: 'insensitive' } } },
+        ],
+      }),
+    },
+    // 4. Incluimos los datos de las relaciones (como los JOINs)
+    include: {
+      director: true,
+      genero: true,
+    },
+    // 5. Ordenamiento
+    orderBy: {
+      nota: 'desc',
+    },
+  });
+
+  return peliculas;
 }
 
 // GET /api/peliculas/:id
@@ -148,22 +149,29 @@ const actualizarPelicula = async (req, res, next) => {
   }
 }
 
-// DELETE /api/peliculas/:id
+// DELETE /api/peliculas/:id LO CAMBIAMOS POR UPDATE.. POR EL BONUS 1
 const eliminarPelicula = async (req, res, next) => {
   try {
-    const id = Number(req.params.id)
+    const id = Number(req.params.id);
 
-    const existe = await prisma.pelicula.findUnique({ where: { id } })
-    if (!existe) {
-      throw new AppError('Película no encontrada', 404)
+    // 1. Buscamos la película, pero verificamos que no esté ya "borrada"
+    const pelicula = await prisma.pelicula.findFirst({
+      where: { 
+        id,
+        deletedAt: null // Solo nos importa si existe y no tiene fecha de borrado
+      }
+    });
+
+    if (!pelicula) {
+      throw new AppError('Película no encontrada', 404);
     }
 
-    await prisma.pelicula.delete({ where: { id } })
-
-    res.json({ ok: true, mensaje: 'Película eliminada' })
-  } catch (err) {
-    next(err)
-  }
-}
+    // 2. En lugar de .delete(), usamos .update()
+    await prisma.pelicula.update({
+      where: { id },
+      data: {
+        deletedAt: new Date(), // Guardamos el momento exacto del borrado
+      },
+    });
 
 module.exports = { listarPeliculas, obtenerPelicula, crearPelicula, actualizarPelicula, eliminarPelicula }

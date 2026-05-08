@@ -15,19 +15,20 @@ class PeliculaService {
             FROM peliculas p
             LEFT JOIN directores d ON p.director_id = d.id
             LEFT JOIN generos g ON p.genero_id = g.id
+            WHERE p."deletedAt" IS NULL
         `;
 
     const params = [];
 
     if (filtros.genero) {
       params.push(filtros.genero);
-      query += ` WHERE g.slug = $${params.length}`;
+      query += ` AND g.slug = $${params.length}`;
     }
 
     if (filtros.buscar) {
       params.push(`%${filtros.buscar}%`);
       const condicion = `(p.titulo ILIKE $${params.length} OR d.nombre ILIKE $${params.length})`;
-      query += filtros.genero ? ` AND ${condicion}` : ` WHERE ${condicion}`;
+      query += ` AND ${condicion}`;
     }
 
     query += " ORDER BY p.nota DESC NULLS LAST";
