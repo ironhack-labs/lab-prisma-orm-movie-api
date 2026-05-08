@@ -1,532 +1,530 @@
 ![logo_ironhack_blue 7](https://user-images.githubusercontent.com/23629340/40541063-a07a0a8a-601a-11e8-91b5-2f13e4e6b441.png)
 
-# Lab | PostgreSQL — La API de Películas con Base de Datos Real
-
-### Requisitos
-
-* Haz un fork de este repositorio
-* Clona este repositorio
-
-### Entrega
-
-* Al finalizar, ejecuta los siguientes comandos:
-
-```
-git add .
-git commit -m "done"
-git push origin [master/main]
-```
-
-* Crea un Pull Request y envía tu entrega.
+# Lab | Prisma ORM — Migrar la API de Películas
 
 ## Objetivo
 
-Reemplazar los datos en memoria de los labs anteriores por una base de datos PostgreSQL real. Crearás el esquema SQL, insertarás datos de prueba, y conectarás Express con PostgreSQL usando el driver `pg`. Al terminar, los datos persistirán aunque reinicies el servidor.
+Migrar la API de películas de consultas SQL en crudo (`pg`) a **Prisma ORM**: definir el schema, generar migraciones, reemplazar las consultas del pool de pg por el Prisma Client, y usar transacciones gestionadas por Prisma.
 
 ## Requisitos previos
 
-- Haber completado el Lab D3 (o tener la estructura de Router + Controllers + Service)
-- PostgreSQL instalado y corriendo localmente
-- Haber leído el material del D4
-- Postman o Thunder Client
+- Haber completado los labs anteriores de w7 (API con auth, PostgreSQL avanzado)
+- Haber leído el material del D4 de w7
+- PostgreSQL en marcha con la base de datos `peliculas_db`
 
 ## Lo que vas a construir
 
-El esquema de base de datos:
+La misma API, pero con:
+- Schema en `prisma/schema.prisma` con todos los modelos
+- Migraciones con `prisma migrate dev`
+- Consultas reescritas usando Prisma Client en lugar de `pool.query()`
+- Transacciones con `prisma.$transaction`
 
-```
-┌──────────────┐       ┌─────────────────┐       ┌────────────────┐
-│   directores │       │    peliculas     │       │    generos     │
-├──────────────┤       ├─────────────────┤       ├────────────────┤
-│ id (PK)      │◄──────│ id (PK)         │       │ id (PK)        │
-│ nombre       │       │ titulo          │──────►│ nombre         │
-│ nacionalidad │       │ anio            │       │ slug           │
-│ fecha_nac    │       │ nota            │       └────────────────┘
-└──────────────┘       │ director_id(FK) │
-                       │ genero_id (FK)  │
-                       └────────┬────────┘
-                                │
-                    ┌───────────▼───────────┐
-                    │        resenas        │
-                    ├───────────────────────┤
-                    │ id (PK)               │
-                    │ pelicula_id (FK)      │
-                    │ autor                 │
-                    │ texto                 │
-                    │ puntuacion            │
-                    │ created_at            │
-                    └───────────────────────┘
-```
-
-## Paso 1: Crear la base de datos
-
-Abre tu terminal y conéctate a PostgreSQL:
+## Paso 1: Instalar Prisma
 
 ```bash
-psql -U postgres
+npm install prisma @prisma/client
+npx prisma init
 ```
 
-Dentro del shell de psql, ejecuta:
+Este comando crea:
+- `prisma/schema.prisma` — el schema de tu base de datos
+- `.env` actualizado con `DATABASE_URL`
+
+Actualiza `DATABASE_URL` en `.env`:
+
+```shell
+DATABASE_URL="postgresql://tu_usuario:tu_password@localhost:5432/peliculas_db?schema=public"
+```
+
+## Paso 2: Definir el schema
+
+Reemplaza el contenido de `prisma/schema.prisma`:
 
 ```sql
-CREATE DATABASE peliculas_db;
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Usuario {
+  id           Int        @id @default(autoincrement())
+  nombre       String     @db.VarChar(100)
+  email        String     @unique @db.VarChar(150)
+  passwordHash String     @map("password_hash") @db.VarChar(255)
+  rol          Rol        @default(usuario)
+  activo       Boolean    @default(true)
+  createdAt    DateTime   @default(now()) @map("created_at")
+  favoritos    Favorito[]
+
+  @@map("usuarios")
+}
+
+enum Rol {
+  usuario
+  admin
+}
+
+model Director {
+  id        Int        @id @default(autoincrement())
+  nombre    String     @unique @db.VarChar(150)
+  peliculas Pelicula[]
+
+  @@map("directores")
+}
+
+model Genero {
+  id        Int        @id @default(autoincrement())
+  nombre    String     @db.VarChar(100)
+  slug      String     @unique @db.VarChar(100)
+  peliculas Pelicula[]
+
+  @@map("generos")
+}
+
+model Pelicula {
+  id         Int        @id @default(autoincrement())
+  titulo     String     @db.VarChar(255)
+  anio       Int?
+  nota       Decimal?   @db.Decimal(3, 1)
+  directorId Int?       @map("director_id")
+  generoId   Int?       @map("genero_id")
+  createdAt  DateTime   @default(now()) @map("created_at")
+
+  director   Director?  @relation(fields: [directorId], references: [id])
+  genero     Genero?    @relation(fields: [generoId], references: [id])
+  resenas    Resena[]
+  favoritos  Favorito[]
+
+  @@map("peliculas")
+}
+
+model Resena {
+  id         Int      @id @default(autoincrement())
+  peliculaId Int      @map("pelicula_id")
+  autor      String   @db.VarChar(100)
+  texto      String
+  puntuacion Int
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  pelicula   Pelicula @relation(fields: [peliculaId], references: [id], onDelete: Cascade)
+
+  @@map("resenas")
+}
+
+model Favorito {
+  id         Int      @id @default(autoincrement())
+  usuarioId  Int      @map("usuario_id")
+  peliculaId Int      @map("pelicula_id")
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  usuario    Usuario  @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  pelicula   Pelicula @relation(fields: [peliculaId], references: [id], onDelete: Cascade)
+
+  @@unique([usuarioId, peliculaId])
+  @@map("favoritos")
+}
+```
+
+## Paso 3: Generar la migración
+
+```bash
+npx prisma migrate dev --name init
+```
+
+Esto:
+1. Crea `prisma/migrations/TIMESTAMP_init/migration.sql`
+2. Aplica la migración a la base de datos
+3. Genera el Prisma Client en `node_modules/@prisma/client`
+
+Verifica en psql que las tablas existen:
+
+```sql
 \c peliculas_db
-```
-
-Verifica que estás en la base de datos correcta: el prompt debe cambiar a `peliculas_db=#`.
-
-## Paso 2: Crear el esquema
-
-Ejecuta este script SQL en psql. Hazlo **sentencia a sentencia** para entender qué hace cada una:
-
-```sql
--- Tabla de géneros (primero, porque peliculas la referencia)
-CREATE TABLE generos (
-  id    SERIAL PRIMARY KEY,
-  nombre VARCHAR(50) UNIQUE NOT NULL,
-  slug   VARCHAR(50) UNIQUE NOT NULL
-);
-
--- Tabla de directores
-CREATE TABLE directores (
-  id           SERIAL PRIMARY KEY,
-  nombre       VARCHAR(100) NOT NULL,
-  nacionalidad VARCHAR(50),
-  fecha_nac    DATE
-);
-
--- Tabla principal de películas
-CREATE TABLE peliculas (
-  id          SERIAL PRIMARY KEY,
-  titulo      VARCHAR(255) NOT NULL,
-  anio        INTEGER NOT NULL CHECK (anio >= 1888 AND anio <= 2100),
-  nota        DECIMAL(3,1) CHECK (nota >= 0 AND nota <= 10),
-  director_id INTEGER REFERENCES directores(id) ON DELETE SET NULL,
-  genero_id   INTEGER REFERENCES generos(id) ON DELETE SET NULL,
-  created_at  TIMESTAMPTZ DEFAULT NOW()
-);
-
--- Índices para búsquedas frecuentes
-CREATE INDEX idx_peliculas_director ON peliculas(director_id);
-CREATE INDEX idx_peliculas_genero ON peliculas(genero_id);
-
--- Tabla de reseñas
-CREATE TABLE resenas (
-  id          SERIAL PRIMARY KEY,
-  pelicula_id INTEGER NOT NULL REFERENCES peliculas(id) ON DELETE CASCADE,
-  autor       VARCHAR(100) NOT NULL,
-  texto       TEXT NOT NULL,
-  puntuacion  INTEGER NOT NULL CHECK (puntuacion >= 1 AND puntuacion <= 10),
-  created_at  TIMESTAMPTZ DEFAULT NOW()
-);
-```
-
-Verifica las tablas creadas:
-```sql
 \dt
 ```
-Debes ver las 4 tablas: `directores`, `generos`, `peliculas`, `resenas`.
 
-## Paso 3: Insertar datos de prueba
+## Paso 4: Crear el cliente de Prisma
 
-```sql
--- Géneros
-INSERT INTO generos (nombre, slug) VALUES
-  ('Ciencia Ficción', 'ciencia-ficcion'),
-  ('Crimen', 'crimen'),
-  ('Fantasía', 'fantasia'),
-  ('Thriller', 'thriller'),
-  ('Drama', 'drama');
-
--- Directores
-INSERT INTO directores (nombre, nacionalidad, fecha_nac) VALUES
-  ('Christopher Nolan', 'Británico', '1970-07-30'),
-  ('Quentin Tarantino', 'Estadounidense', '1963-03-27'),
-  ('Peter Jackson', 'Neozelandés', '1961-10-31'),
-  ('Denis Villeneuve', 'Canadiense', '1967-10-03');
-
--- Películas (usando los IDs de directores y géneros)
-INSERT INTO peliculas (titulo, anio, nota, director_id, genero_id) VALUES
-  ('Inception', 2010, 8.8, 1, 1),
-  ('The Dark Knight', 2008, 9.0, 1, 4),
-  ('Pulp Fiction', 1994, 8.9, 2, 2),
-  ('Inglourious Basterds', 2009, 8.3, 2, 2),
-  ('El Señor de los Anillos', 2001, 8.8, 3, 3),
-  ('Blade Runner 2049', 2017, 8.0, 4, 1),
-  ('Dune', 2021, 8.1, 4, 1);
-
--- Reseñas
-INSERT INTO resenas (pelicula_id, autor, texto, puntuacion) VALUES
-  (1, 'María García', 'Una obra maestra del cine moderno', 10),
-  (1, 'Carlos López', 'Confusa al principio pero brillante', 8),
-  (2, 'Ana Martínez', 'El mejor superhéroe del cine', 10),
-  (3, 'Luis Fernández', 'Clásico imprescindible', 9),
-  (6, 'Carmen Ruiz', 'Visualmente impresionante', 8);
-```
-
-Verifica los datos:
-```sql
-SELECT p.titulo, d.nombre AS director, g.nombre AS genero, p.nota
-FROM peliculas p
-JOIN directores d ON p.director_id = d.id
-JOIN generos g ON p.genero_id = g.id
-ORDER BY p.nota DESC;
-```
-
-## Paso 4: Conectar Node.js a PostgreSQL
-
-Instala el driver:
-
-```bash
-npm install pg
-```
-
-Actualiza `.env` con las credenciales de tu base de datos:
-
-```
-PORT=3000
-DB_HOST=localhost
-DB_PORT=5432
-DB_NAME=peliculas_db
-DB_USER=postgres
-DB_PASSWORD=tu_contraseña_aqui
-```
-
-Crea `src/config/db.js`:
+Crea `src/config/prisma.js`:
 
 ```javascript
-// src/config/db.js
-const { Pool } = require('pg')
+const { PrismaClient } = require('@prisma/client')
 
-const pool = new Pool({
-  host: process.env.DB_HOST || 'localhost',
-  port: process.env.DB_PORT || 5432,
-  database: process.env.DB_NAME || 'peliculas_db',
-  user: process.env.DB_USER || 'postgres',
-  password: process.env.DB_PASSWORD,
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 2000
+const prisma = new PrismaClient({
+  log: process.env.NODE_ENV === 'development' ? ['query', 'warn', 'error'] : ['error']
 })
 
-pool.connect((err, client, release) => {
-  if (err) {
-    console.error('Error al conectar a PostgreSQL:', err.message)
-    process.exit(1)
-  }
-  release()
-  console.log('Conectado a PostgreSQL - Base de datos:', process.env.DB_NAME)
-})
-
-module.exports = pool
+module.exports = prisma
 ```
 
-Añade en `index.js` al principio (antes de las rutas) para probar la conexión:
-```javascript
-require('./src/config/db') // Esto ejecuta el pool.connect de verificación
-```
+## Paso 5: Reescribir el controlador de películas con Prisma
 
-Arranca el servidor con `npm run dev`. Debes ver en consola:
-```
-Conectado a PostgreSQL - Base de datos: peliculas_db
-Servidor en http://localhost:3000
-```
-
-## Paso 5: Implementar las consultas en el servicio
-
-Reemplaza `src/services/PeliculaService.js` con la versión que usa PostgreSQL:
+Crea `src/controllers/peliculasPrismaController.js` (trabajaremos en paralelo con el antiguo hasta migrar todo):
 
 ```javascript
-// src/services/PeliculaService.js
-const pool = require('../config/db')
+const prisma = require('../config/prisma')
 const AppError = require('../utils/AppError')
 
-class PeliculaService {
+// GET /api/peliculas
+const listarPeliculas = async (req, res, next) => {
+  try {
+    const { genero, director, anio, page = 1, limit = 10 } = req.query
+    const skip = (Number(page) - 1) * Number(limit)
 
-  async obtenerTodas(filtros = {}) {
-    let query = `
-      SELECT
-        p.id,
-        p.titulo,
-        p.anio,
-        p.nota,
-        d.nombre AS director,
-        g.nombre AS genero,
-        g.slug   AS genero_slug
-      FROM peliculas p
-      LEFT JOIN directores d ON p.director_id = d.id
-      LEFT JOIN generos g ON p.genero_id = g.id
-    `
-    const params = []
+    const where = {}
+    if (genero) where.genero = { slug: genero }
+    if (director) where.director = { nombre: { contains: director, mode: 'insensitive' } }
+    if (anio) where.anio = Number(anio)
 
-    if (filtros.genero) {
-      params.push(filtros.genero)
-      query += ` WHERE g.slug = $${params.length}`
-    }
+    const [peliculas, total] = await prisma.$transaction([
+      prisma.pelicula.findMany({
+        where,
+        include: {
+          director: { select: { nombre: true } },
+          genero: { select: { nombre: true, slug: true } },
+          _count: { select: { resenas: true } }
+        },
+        orderBy: { createdAt: 'desc' },
+        skip,
+        take: Number(limit)
+      }),
+      prisma.pelicula.count({ where })
+    ])
 
-    if (filtros.buscar) {
-      params.push(`%${filtros.buscar}%`)
-      const condicion = `(p.titulo ILIKE $${params.length} OR d.nombre ILIKE $${params.length})`
-      query += filtros.genero ? ` AND ${condicion}` : ` WHERE ${condicion}`
-    }
-
-    query += ' ORDER BY p.nota DESC NULLS LAST'
-
-    const { rows } = await pool.query(query, params)
-    return rows
-  }
-
-  async obtenerPorId(id) {
-    const { rows } = await pool.query(
-      `SELECT
-        p.id, p.titulo, p.anio, p.nota,
-        d.id AS director_id, d.nombre AS director, d.nacionalidad,
-        g.id AS genero_id, g.nombre AS genero
-       FROM peliculas p
-       LEFT JOIN directores d ON p.director_id = d.id
-       LEFT JOIN generos g ON p.genero_id = g.id
-       WHERE p.id = $1`,
-      [id]
-    )
-
-    if (rows.length === 0) throw new AppError('Película no encontrada', 404)
-    return rows[0]
-  }
-
-  async crear(datos) {
-    const { titulo, anio, nota, director_id, genero_id } = datos
-
-    if (nota !== undefined && (nota < 0 || nota > 10)) {
-      throw new AppError('La nota debe estar entre 0 y 10', 400)
-    }
-
-    const { rows } = await pool.query(
-      `INSERT INTO peliculas (titulo, anio, nota, director_id, genero_id)
-       VALUES ($1, $2, $3, $4, $5)
-       RETURNING *`,
-      [titulo, Number(anio), nota ? Number(nota) : null, director_id || null, genero_id || null]
-    )
-
-    return rows[0]
-  }
-
-  async actualizar(id, datos) {
-    const pelicula = await this.obtenerPorId(id) // lanza 404 si no existe
-
-    const { titulo, anio, nota, director_id, genero_id } = datos
-
-    const { rows } = await pool.query(
-      `UPDATE peliculas
-       SET titulo = $1, anio = $2, nota = $3, director_id = $4, genero_id = $5
-       WHERE id = $6
-       RETURNING *`,
-      [
-        titulo || pelicula.titulo,
-        anio ? Number(anio) : pelicula.anio,
-        nota !== undefined ? Number(nota) : pelicula.nota,
-        director_id || pelicula.director_id,
-        genero_id || pelicula.genero_id,
-        id
-      ]
-    )
-
-    return rows[0]
-  }
-
-  async eliminar(id) {
-    const { rows } = await pool.query(
-      'DELETE FROM peliculas WHERE id = $1 RETURNING *',
-      [id]
-    )
-
-    if (rows.length === 0) throw new AppError('Película no encontrada', 404)
-    return rows[0]
-  }
-
-  async obtenerEstadisticas() {
-    const { rows } = await pool.query(`
-      SELECT
-        COUNT(*)::int AS total,
-        ROUND(AVG(nota)::numeric, 2) AS media_nota,
-        MAX(nota) AS nota_maxima,
-        MIN(nota) AS nota_minima
-      FROM peliculas
-      WHERE nota IS NOT NULL
-    `)
-
-    const { rows: porGenero } = await pool.query(`
-      SELECT g.nombre AS genero, COUNT(p.id)::int AS cantidad
-      FROM generos g
-      LEFT JOIN peliculas p ON p.genero_id = g.id
-      GROUP BY g.id, g.nombre
-      ORDER BY cantidad DESC
-    `)
-
-    return { ...rows[0], porGenero }
-  }
-
-  // =====================
-  // Reseñas
-  // =====================
-  async obtenerResenas(peliculaId) {
-    await this.obtenerPorId(peliculaId) // lanza 404 si no existe la película
-
-    const { rows } = await pool.query(
-      'SELECT * FROM resenas WHERE pelicula_id = $1 ORDER BY created_at DESC',
-      [peliculaId]
-    )
-
-    return rows
-  }
-
-  async crearResena(peliculaId, datos) {
-    await this.obtenerPorId(peliculaId) // lanza 404 si no existe
-
-    const { autor, texto, puntuacion } = datos
-
-    if (puntuacion < 1 || puntuacion > 10) {
-      throw new AppError('La puntuacion debe ser entre 1 y 10', 400)
-    }
-
-    const { rows } = await pool.query(
-      `INSERT INTO resenas (pelicula_id, autor, texto, puntuacion)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [peliculaId, autor, texto, Number(puntuacion)]
-    )
-
-    return rows[0]
+    res.json({
+      data: peliculas,
+      total,
+      pagina: Number(page),
+      totalPaginas: Math.ceil(total / Number(limit))
+    })
+  } catch (err) {
+    next(err)
   }
 }
 
-module.exports = new PeliculaService()
-```
-
-## Paso 6: Actualizar el controlador para métodos async
-
-Ahora el servicio usa `async/await`. El controlador ya lo maneja correctamente con `try/catch` y `next(err)` si lo hiciste en el lab anterior. Si no, actualiza cada función para que sea `async`:
-
-```javascript
-// Ejemplo: antes era (req, res, next) =>
-// Ahora debe ser async (req, res, next) =>
+// GET /api/peliculas/:id
 const obtenerPelicula = async (req, res, next) => {
   try {
-    const pelicula = await peliculaService.obtenerPorId(Number(req.params.id))
+    const pelicula = await prisma.pelicula.findUnique({
+      where: { id: Number(req.params.id) },
+      include: {
+        director: true,
+        genero: true,
+        resenas: {
+          orderBy: { createdAt: 'desc' },
+          take: 5
+        },
+        _count: { select: { resenas: true, favoritos: true } }
+      }
+    })
+
+    if (!pelicula) {
+      throw new AppError('Película no encontrada', 404)
+    }
+
     res.json(pelicula)
   } catch (err) {
     next(err)
   }
 }
-```
 
-Asegúrate de que **todas** las funciones del controlador sean `async` y hagan `await` al llamar al servicio.
-
-## Paso 7: Actualizar la ruta de estadísticas en index.js
-
-La función de estadísticas ahora es `async`:
-
-```javascript
-app.get('/api/estadisticas', async (req, res, next) => {
+// POST /api/peliculas
+const crearPelicula = async (req, res, next) => {
   try {
-    const stats = await peliculaService.obtenerEstadisticas()
-    res.json(stats)
+    const { titulo, anio, nota, director, genero } = req.body
+
+    if (!titulo || !anio) {
+      throw new AppError('titulo y anio son obligatorios', 400)
+    }
+
+    // Buscar o crear director y género en una transacción
+    const pelicula = await prisma.$transaction(async (tx) => {
+      let directorId = null
+      if (director) {
+        const directorRecord = await tx.director.upsert({
+          where: { nombre: director },
+          update: {},
+          create: { nombre: director }
+        })
+        directorId = directorRecord.id
+      }
+
+      let generoId = null
+      if (genero) {
+        const generoRecord = await tx.genero.findFirst({
+          where: {
+            OR: [
+              { slug: genero.toLowerCase() },
+              { nombre: { equals: genero, mode: 'insensitive' } }
+            ]
+          }
+        })
+        generoId = generoRecord?.id || null
+      }
+
+      return tx.pelicula.create({
+        data: {
+          titulo,
+          anio: Number(anio),
+          nota: nota ? Number(nota) : null,
+          directorId,
+          generoId
+        },
+        include: {
+          director: true,
+          genero: true
+        }
+      })
+    })
+
+    res.status(201).json(pelicula)
   } catch (err) {
     next(err)
   }
-})
+}
+
+// PUT /api/peliculas/:id
+const actualizarPelicula = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id)
+    const { titulo, anio, nota, directorId, generoId } = req.body
+
+    const existe = await prisma.pelicula.findUnique({ where: { id } })
+    if (!existe) {
+      throw new AppError('Película no encontrada', 404)
+    }
+
+    const pelicula = await prisma.pelicula.update({
+      where: { id },
+      data: {
+        titulo,
+        anio: anio ? Number(anio) : undefined,
+        nota: nota !== undefined ? (nota ? Number(nota) : null) : undefined,
+        directorId: directorId ? Number(directorId) : undefined,
+        generoId: generoId ? Number(generoId) : undefined
+      },
+      include: { director: true, genero: true }
+    })
+
+    res.json(pelicula)
+  } catch (err) {
+    next(err)
+  }
+}
+
+// DELETE /api/peliculas/:id
+const eliminarPelicula = async (req, res, next) => {
+  try {
+    const id = Number(req.params.id)
+
+    const existe = await prisma.pelicula.findUnique({ where: { id } })
+    if (!existe) {
+      throw new AppError('Película no encontrada', 404)
+    }
+
+    await prisma.pelicula.delete({ where: { id } })
+
+    res.json({ ok: true, mensaje: 'Película eliminada' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+module.exports = { listarPeliculas, obtenerPelicula, crearPelicula, actualizarPelicula, eliminarPelicula }
 ```
 
-## Paso 8: Probar con datos reales
+## Paso 6: Reescribir el controlador de auth con Prisma
 
-Arranca el servidor. Los datos ahora vienen de PostgreSQL.
+Modifica `src/controllers/authController.js` para reemplazar `pool.query` con Prisma:
 
-**1. Listar películas con JOIN:**
-```
-GET http://localhost:3000/api/peliculas
-```
-Debe devolver películas con el nombre del director y género (no solo IDs).
+```javascript
+const bcrypt = require('bcrypt')
+const jwt = require('jsonwebtoken')
+const prisma = require('../config/prisma')
+const AppError = require('../utils/AppError')
 
-**2. Filtrar por género:**
-```
-GET http://localhost:3000/api/peliculas?genero=ciencia-ficcion
+const SALT_ROUNDS = 10
+
+const generarToken = (usuario) =>
+  jwt.sign(
+    { id: usuario.id, email: usuario.email, rol: usuario.rol },
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.JWT_EXPIRES_IN || '24h' }
+  )
+
+const registro = async (req, res, next) => {
+  try {
+    const { nombre, email, password, rol } = req.body
+
+    if (!nombre || !email || !password) {
+      throw new AppError('nombre, email y password son obligatorios', 400)
+    }
+
+    if (password.length < 6) {
+      throw new AppError('La contraseña debe tener al menos 6 caracteres', 400)
+    }
+
+    const existe = await prisma.usuario.findUnique({ where: { email } })
+    if (existe) {
+      throw new AppError('Ya existe un usuario con ese email', 409)
+    }
+
+    const passwordHash = await bcrypt.hash(password, SALT_ROUNDS)
+
+    const usuario = await prisma.usuario.create({
+      data: {
+        nombre,
+        email,
+        passwordHash,
+        rol: rol === 'admin' ? 'admin' : 'usuario'
+      },
+      select: { id: true, nombre: true, email: true, rol: true, createdAt: true }
+    })
+
+    res.status(201).json({ token: generarToken(usuario), usuario })
+  } catch (err) {
+    next(err)
+  }
+}
+
+const login = async (req, res, next) => {
+  try {
+    const { email, password } = req.body
+
+    if (!email || !password) {
+      throw new AppError('email y password son obligatorios', 400)
+    }
+
+    const usuario = await prisma.usuario.findFirst({
+      where: { email, activo: true }
+    })
+
+    if (!usuario || !(await bcrypt.compare(password, usuario.passwordHash))) {
+      throw new AppError('Credenciales incorrectas', 401)
+    }
+
+    res.json({
+      token: generarToken(usuario),
+      usuario: { id: usuario.id, nombre: usuario.nombre, email: usuario.email, rol: usuario.rol }
+    })
+  } catch (err) {
+    next(err)
+  }
+}
+
+module.exports = { registro, login }
 ```
 
-**3. Buscar por texto:**
-```
-GET http://localhost:3000/api/peliculas?buscar=nolan
+## Paso 7: Actualizar las rutas para usar el nuevo controlador
+
+En `src/routes/peliculas.js`, reemplaza las importaciones:
+
+```javascript
+const {
+  listarPeliculas,
+  obtenerPelicula,
+  crearPelicula,
+  actualizarPelicula,
+  eliminarPelicula
+} = require('../controllers/peliculasPrismaController')
 ```
 
-**4. Crear una película nueva:**
-```
-POST http://localhost:3000/api/peliculas
-Body: {
-  "titulo": "Tenet",
-  "anio": 2020,
-  "nota": 7.4,
-  "director_id": 1,
-  "genero_id": 1
+## Paso 8: Añadir una segunda migración
+
+La funcionalidad ha evolucionado: añade un campo `destacada` a las películas.
+
+Modifica el schema en `prisma/schema.prisma`:
+
+```prisma
+model Pelicula {
+  // ... campos existentes ...
+  destacada  Boolean    @default(false)
+  // ...
 }
 ```
-Verifica en psql: `SELECT * FROM peliculas ORDER BY id DESC LIMIT 1;`
 
-**5. Estadísticas:**
+Genera la nueva migración:
+
+```bash
+npx prisma migrate dev --name add_destacada_to_peliculas
 ```
-GET http://localhost:3000/api/estadisticas
-```
 
-**6. Persistencia** — el test definitivo:
-- Crea una película vía POST
-- Reinicia el servidor (Ctrl+C, `npm run dev`)
-- Haz GET /api/peliculas
-- La película creada debe seguir ahí
-
-## Paso 9: Consultas SQL adicionales
-
-Practica estas consultas directamente en psql (no en la API):
+Verifica en psql:
 
 ```sql
--- 1. Listar directores con el número de películas de cada uno
-SELECT d.nombre, COUNT(p.id) AS num_peliculas
-FROM directores d
-LEFT JOIN peliculas p ON p.director_id = d.id
-GROUP BY d.id, d.nombre
-ORDER BY num_peliculas DESC;
-
--- 2. Películas con su nota media de reseñas (vs. la nota oficial)
-SELECT
-  p.titulo,
-  p.nota AS nota_oficial,
-  ROUND(AVG(r.puntuacion)::numeric, 1) AS media_resenas,
-  COUNT(r.id) AS num_resenas
-FROM peliculas p
-LEFT JOIN resenas r ON r.pelicula_id = p.id
-GROUP BY p.id, p.titulo, p.nota
-ORDER BY num_resenas DESC;
-
--- 3. Las 3 películas mejor valoradas por los usuarios (media de reseñas)
-SELECT p.titulo, ROUND(AVG(r.puntuacion)::numeric, 2) AS media
-FROM peliculas p
-INNER JOIN resenas r ON r.pelicula_id = p.id
-GROUP BY p.id, p.titulo
-HAVING COUNT(r.id) >= 2
-ORDER BY media DESC
-LIMIT 3;
+\d peliculas
+-- Debe mostrar la columna 'destacada'
 ```
+
+## Paso 9: Prisma Studio
+
+Explora la base de datos visualmente:
+
+```bash
+npx prisma studio
+```
+
+Abre `http://localhost:5555`. Aquí puedes:
+- Ver y filtrar registros de cualquier tabla
+- Crear y editar registros manualmente
+- Explorar relaciones entre modelos
+
+## Paso 10: Probar la API migrada
+
+Prueba que todo funciona igual que antes:
+
+```bash
+# Listar películas con paginación
+curl "http://localhost:3000/api/peliculas?page=1&limit=5"
+
+# Filtrar por género
+curl "http://localhost:3000/api/peliculas?genero=ciencia-ficcion"
+
+# Crear película (con token de admin)
+curl -X POST http://localhost:3000/api/peliculas \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer $TOKEN" \
+  -d '{
+    "titulo": "Everything Everywhere All at Once",
+    "anio": 2022,
+    "nota": 7.8,
+    "director": "Daniel Kwan",
+    "genero": "ciencia-ficcion"
+  }'
+
+# Obtener película con relaciones e includes
+curl http://localhost:3000/api/peliculas/1
+```
+
+## Parte 2: Reflexión
+
+Responde en `NOTAS.md`:
+
+1. **¿Qué ventajas concretas ofrece Prisma frente a escribir SQL en crudo en este proyecto?** Da al menos dos ejemplos específicos.
+
+2. **¿Qué hace `prisma.$transaction([query1, query2])`?** ¿En qué se diferencia de `prisma.$transaction(async (tx) => { ... })`?
+
+3. **¿Qué archivo NO deberías commitear nunca al repositorio de tu schema de Prisma?** ¿Y cuáles sí deben estar en el repositorio?
 
 ## Criterios de evaluación
 
-- [ ] `GET /api/peliculas` devuelve datos de PostgreSQL con el nombre del director y género
-- [ ] Los filtros `?genero=` y `?buscar=` funcionan con consultas SQL reales
-- [ ] `POST /api/peliculas` guarda en la base de datos y persiste tras reiniciar
-- [ ] `DELETE /api/peliculas/:id` elimina de la base de datos
-- [ ] `GET /api/peliculas/:id/resenas` devuelve las reseñas de la DB
-- [ ] Los parámetros en las consultas usan `$1`, `$2`, etc. (nunca concatenación de strings)
-- [ ] `GET /api/estadisticas` usa una consulta SQL con `AVG`, `MAX`, `MIN`
+- [ ] `prisma/schema.prisma` define correctamente los 6 modelos con sus relaciones
+- [ ] `npx prisma migrate dev` genera y aplica las migraciones sin errores
+- [ ] `GET /api/peliculas` devuelve películas con director y género incluidos (no IDs)
+- [ ] `GET /api/peliculas` soporta paginación con `?page=&limit=`
+- [ ] `GET /api/peliculas/:id` incluye las últimas 5 reseñas y el conteo de favoritos
+- [ ] `POST /api/peliculas` crea o reutiliza el director con `upsert` dentro de una transacción
+- [ ] La segunda migración (campo `destacada`) se aplica correctamente
+- [ ] `npx prisma studio` muestra todos los modelos con datos
+- [ ] `POST /api/auth/registro` y `POST /api/auth/login` funcionan con el nuevo controlador Prisma
 
 ## Bonus
 
-1. **Transacción**: Implementa un endpoint `POST /api/peliculas/:id/calificar` que en una **sola transacción** inserte una reseña Y actualice la nota de la película con la nueva media. Si una operación falla, usa `ROLLBACK`.
-
-2. **Paginación real**: Modifica `GET /api/peliculas` para soportar `?pagina=1&limite=3` usando `LIMIT` y `OFFSET` en SQL. La respuesta debe incluir `{ data, total, pagina, totalPaginas }`.
-
-3. **Endpoint de directores**: Crea `GET /api/directores` y `GET /api/directores/:id/peliculas` que devuelva un director con todas sus películas.
+1. **Soft delete**: En lugar de eliminar películas de la base de datos, añade un campo `deletedAt DateTime?` al schema. Modifica la query de `listarPeliculas` para que no muestre las películas con `deletedAt != null`. Crea una migración para este cambio.
+2. **Seed con Prisma**: Crea `prisma/seed.js` que pobla la base de datos con directores, géneros y películas de prueba. Configura el script en `package.json` con `"prisma": { "seed": "node prisma/seed.js" }` y ejecútalo con `npx prisma db seed`.
+3. **Relaciones many-to-many**: Añade una tabla `pelicula_actores` many-to-many entre `Pelicula` y un nuevo modelo `Actor`. Genera la migración y actualiza el endpoint de detalle para incluir el reparto.
