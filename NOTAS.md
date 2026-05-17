@@ -1,0 +1,8 @@
+1. ¿Qué ventajas concretas ofrece Prisma frente a escribir SQL en crudo en este proyecto? Da al menos dos ejemplos específicos.
+La principal ventaja es el tipado dinámico y la validación en tiempo de desarrollo, lo que evita fallos tipográficos en nombres de tablas o columnas que con pool.query() solo detectarías al romper el entorno de ejecución. Otro punto clave es el mapeo de relaciones: Prisma unifica colecciones complejas mediante objetos anidados con un estructurado include, ahorrando la codificación de consultas JOIN masivas y el posterior formateo manual de las filas en JavaScript.
+
+2. ¿Qué hace prisma.$transaction([query1, query2])? ¿En qué se diferencia de prisma.$transaction(async (tx) => { ... })?
+El paso de consultas en un array automatiza transacciones masivas estándar, donde las operaciones son independientes y se ejecutan en lote bajo la premisa de "todo o nada". En cambio, la variante interactiva async (tx) expone un flujo de control flexible que permite evaluar respuestas intermedias dentro de la transacción, haciendo viable condicionar la segunda consulta con sentencias lógicas según el resultado exacto de la primera.
+
+3. ¿Qué archivo NO deberías commitear nunca al repositorio de tu schema de Prisma? ¿Y cuáles sí deben estar en el repositorio?
+El archivo .env debe ser ignorado estrictamente para no comprometer las claves de acceso ni la localización de la base de datos en entornos compartidos. Al contrario, el archivo schema.prisma y los ficheros generados en prisma/migrations/ son indispensables en el control de versiones, ya que documentan la evolución del modelo y permiten homogeneizar la base de datos en cualquier máquina.
